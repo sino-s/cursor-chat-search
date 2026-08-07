@@ -1,0 +1,17 @@
+---
+description: Repository guidance for the Cursor chat transcript search app
+alwaysApply: true
+---
+
+# Cursor Chat Search Rules
+
+- This is a private Next.js App Router app for searching local Cursor parent chat transcripts. Treat local transcript data and filesystem paths as private; do not add telemetry, external uploads, or network calls for transcript contents unless explicitly requested.
+- Keep the app read-only with respect to Cursor data. Transcript and workspace files should be read from disk, parsed, filtered, and displayed without modifying the source JSONL or Cursor storage.
+- Use TypeScript strict patterns. Prefer explicit domain types in `src/lib/*`, type guards for parsed JSON, and `unknown` for untrusted file contents before narrowing.
+- Use Node.js APIs only from server-side code and API routes. App Router route handlers that touch `node:fs`, `node:path`, `node:os`, or local Cursor directories must export `runtime = "nodejs"`.
+- Preserve the existing import style: use `@/*` for `src` imports across app boundaries, and relative imports within nearby library modules when that is the local pattern.
+- Keep parsing tolerant of malformed local files. A bad transcript line, missing workspace metadata, or unreadable directory should be skipped or represented as `null`, not crash the whole search.
+- Keep search behavior predictable and local: normalize user queries with trimming and case folding, cap result/snippet counts where appropriate, and avoid expensive work in client components.
+- Client components should stay focused on interaction state and rendering. Put transcript discovery, filesystem traversal, JSONL parsing, and ranking logic in `src/lib` or API routes.
+- The visual design is intentionally custom and dark/editor-like. When changing UI, work with the global CSS variables and existing card, console, and transcript motifs instead of replacing them with generic framework styling.
+- Use `pnpm` for package management and scripts. Before finishing code changes, run `pnpm run lint` when practical. Do not use `npm`/`yarn` commands or regenerate lockfiles casually; ask first if dependency or lockfile ownership is unclear.

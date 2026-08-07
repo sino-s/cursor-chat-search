@@ -1,0 +1,33 @@
+{
+  "name": "cursor-chat-search",
+  "version": "1.0.0",
+  "description": "Local Cursor chat transcript search app",
+  "private": true,
+  "bin": {
+    "cursor-chat-search": "dist/cli/search.js"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "cli": "tsc -p tsconfig.cli.json && node dist/cli/search.js",
+    "cli:build": "tsc -p tsconfig.cli.json",
+    "start": "next start",
+    "lint": "eslint ."
+  },
+  "keywords": [],
+  "author": "",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "next": "^16.2.6",
+    "react": "^19.2.6",
+    "react-dom": "^19.2.6"
+  },
+  "devDependencies": {
+    "@types/node": "^25.9.1",
+    "@types/react": "^19.2.15",
+    "@types/react-dom": "^19.2.3",
+    "eslint": "^9.39.4",
+    "eslint-config-next": "^16.2.6",
+    "typescript": "^6.0.3"
+  }
+}
