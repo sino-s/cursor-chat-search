@@ -2,9 +2,12 @@
 
 import { matchesTargetFilter, normalizeSearchText, searchTranscripts } from "../lib/search";
 import {
+  iterateTranscriptReaders,
   readTranscriptById,
-  readTranscripts,
+  readTranscriptsById,
+  scanTranscriptReader,
   type Transcript,
+  type TranscriptScan,
   type TranscriptSource,
 } from "../lib/transcripts";
 
@@ -115,11 +118,36 @@ async function runSearch(options: CliOptions) {
 
 async function runSessions(options: CliOptions) {
   const normalizedTarget = normalizeSearchText(options.target);
-  const transcripts = await readTranscripts();
-  const filteredTranscripts = normalizedTarget
-    ? transcripts.filter((transcript) => matchesTargetFilter(transcript, normalizedTarget))
-    : transcripts;
-  const limitedTranscripts = [...filteredTranscripts]
+  const selected = new Map<string, TranscriptScan>();
+
+  for await (const reader of iterateTranscriptReaders()) {
+    const isTargetMatch =
+      !normalizedTarget || matchesTargetFilter(reader, normalizedTarget);
+
+    if (!isTargetMatch) {
+      continue;
+    }
+
+    const scan = await scanTranscriptReader(reader);
+
+    if (!scan) {
+      continue;
+    }
+
+    const key = `${scan.id}\0${scan.firstMessageTitle}`;
+    const existing = selected.get(key);
+
+    if (
+      !existing ||
+      (scan.source === "cli" &&
+        (existing.source === "project" || scan.lastUpdatedAtMs > existing.lastUpdatedAtMs))
+    ) {
+      selected.set(key, scan);
+    }
+  }
+
+  const filteredTranscripts = [...selected.values()];
+  const limitedTranscripts = filteredTranscripts
     .sort(
       (a, b) =>
         b.lastUpdatedAtMs - a.lastUpdatedAtMs ||
@@ -332,7 +360,7 @@ function normalizeLimit(limit: number | undefined) {
   return limit ?? Number.POSITIVE_INFINITY;
 }
 
-function toSessionSummary(transcript: Transcript): SessionSummary {
+function toSessionSummary(transcript: TranscriptScan): SessionSummary {
   return {
     source: transcript.source,
     id: transcript.id,
@@ -343,7 +371,7 @@ function toSessionSummary(transcript: Transcript): SessionSummary {
     workspacePath: transcript.workspacePath,
     filePath: transcript.filePath,
     lastUpdatedAt: transcript.lastUpdatedAt,
-    messageCount: transcript.messages.length,
+    messageCount: transcript.messageCount,
   };
 }
 
@@ -374,8 +402,7 @@ async function resolveTranscript(rawId: string) {
     throw new CliError(`Invalid transcript id: ${rawId}`, 1);
   }
 
-  const transcripts = await readTranscripts();
-  const matches = transcripts.filter((transcript) => transcript.id === rawId);
+  const matches = await readTranscriptsById(rawId);
 
   if (matches.length === 0) {
     throw new CliError(`Transcript not found: ${rawId}`, 1);

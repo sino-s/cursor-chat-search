@@ -4,7 +4,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 import { getCursorCliChatsDir } from "./paths";
-import type { Transcript, TranscriptMessage, TranscriptRole } from "./transcripts";
+import type { TranscriptMessage, TranscriptReader, TranscriptRole } from "./transcripts";
 
 type CliChatMeta = {
   title?: unknown;
@@ -30,15 +30,18 @@ type CliMessagesResult = {
 const execFileAsync = promisify(execFile);
 const SQLITE_OUTPUT_MAX_BUFFER = 50 * 1024 * 1024;
 
-export async function readCliTranscripts(
+export async function* iterateCliTranscriptReaders(
   chatsDir = getCursorCliChatsDir(),
-): Promise<Transcript[]> {
+): AsyncGenerator<TranscriptReader> {
   const chatDirs = await findCliChatDirs(chatsDir);
-  const transcripts = await Promise.all(
-    chatDirs.map((chatDir) => readCliTranscript(chatDir, chatsDir)),
-  );
 
-  return transcripts.filter((transcript): transcript is Transcript => transcript !== null);
+  for (const chatDir of chatDirs) {
+    const reader = await readCliTranscriptReader(chatDir, chatsDir);
+
+    if (reader) {
+      yield reader;
+    }
+  }
 }
 
 async function findCliChatDirs(chatsDir: string) {
@@ -51,36 +54,34 @@ async function findCliChatDirs(chatsDir: string) {
     return chatDirs;
   }
 
-  await Promise.all(
-    workspaceEntries.map(async (workspaceEntry) => {
-      if (!workspaceEntry.isDirectory()) {
-        return;
-      }
+  for (const workspaceEntry of workspaceEntries) {
+    if (!workspaceEntry.isDirectory()) {
+      continue;
+    }
 
-      const workspaceDir = path.join(chatsDir, workspaceEntry.name);
-      let chatEntries;
+    const workspaceDir = path.join(chatsDir, workspaceEntry.name);
+    let chatEntries;
 
-      try {
-        chatEntries = await readdir(workspaceDir, { withFileTypes: true });
-      } catch {
-        return;
-      }
+    try {
+      chatEntries = await readdir(workspaceDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
 
-      for (const chatEntry of chatEntries) {
-        if (chatEntry.isDirectory()) {
-          chatDirs.push(path.join(workspaceDir, chatEntry.name));
-        }
+    for (const chatEntry of chatEntries) {
+      if (chatEntry.isDirectory()) {
+        chatDirs.push(path.join(workspaceDir, chatEntry.name));
       }
-    }),
-  );
+    }
+  }
 
   return chatDirs;
 }
 
-async function readCliTranscript(
+async function readCliTranscriptReader(
   chatDir: string,
   chatsDir: string,
-): Promise<Transcript | null> {
+): Promise<TranscriptReader | null> {
   const metaPath = path.join(chatDir, "meta.json");
   const dbPath = path.join(chatDir, "store.db");
   const [meta, messagesResult, dbStats] = await Promise.all([
@@ -97,7 +98,8 @@ async function readCliTranscript(
   const relativePath = path.relative(chatsDir, chatDir);
   const [project = "unknown", id = path.basename(chatDir)] = relativePath.split(path.sep);
   const firstMessageTitle = buildTitle(messages);
-  const title = typeof meta.title === "string" && meta.title.trim() ? meta.title.trim() : firstMessageTitle;
+  const title =
+    typeof meta.title === "string" && meta.title.trim() ? meta.title.trim() : firstMessageTitle;
   const directoryName = workspacePath ? path.basename(workspacePath) : title;
   const lastUpdatedAtMs =
     readTimestampMs(meta.updatedAtMs) ?? readTimestampMs(meta.createdAtMs) ?? dbStats?.mtimeMs ?? 0;
@@ -110,10 +112,11 @@ async function readCliTranscript(
     directoryName,
     workspacePath,
     title,
-    firstMessageTitle,
     lastUpdatedAt: new Date(lastUpdatedAtMs).toISOString(),
     lastUpdatedAtMs,
-    messages,
+    readMessages: async function* () {
+      yield* messages;
+    },
   };
 }
 

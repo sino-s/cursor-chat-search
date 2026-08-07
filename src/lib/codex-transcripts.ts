@@ -1,10 +1,12 @@
 import { execFile } from "node:child_process";
-import { readFile, stat } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 
 import { getCodexStateDbPath } from "./paths";
-import type { Transcript, TranscriptMessage } from "./transcripts";
+import type { TranscriptMessage, TranscriptReader } from "./transcripts";
 
 type CodexThreadRow = {
   id?: unknown;
@@ -31,13 +33,18 @@ type CodexEventPayload = {
 const execFileAsync = promisify(execFile);
 const SQLITE_OUTPUT_MAX_BUFFER = 50 * 1024 * 1024;
 
-export async function readCodexTranscripts(
+export async function* iterateCodexTranscriptReaders(
   stateDbPath = getCodexStateDbPath(),
-): Promise<Transcript[]> {
+): AsyncGenerator<TranscriptReader> {
   const rows = await readCodexThreadRows(stateDbPath);
-  const transcripts = await Promise.all(rows.map(readCodexTranscript));
 
-  return transcripts.filter((transcript): transcript is Transcript => transcript !== null);
+  for (const row of rows) {
+    const reader = await createCodexTranscriptReader(row);
+
+    if (reader) {
+      yield reader;
+    }
+  }
 }
 
 async function readCodexThreadRows(stateDbPath: string): Promise<CodexThreadRow[]> {
@@ -65,38 +72,27 @@ async function readCodexThreadRows(stateDbPath: string): Promise<CodexThreadRow[
   }
 }
 
-async function readCodexTranscript(row: CodexThreadRow): Promise<Transcript | null> {
+async function createCodexTranscriptReader(
+  row: CodexThreadRow,
+): Promise<TranscriptReader | null> {
   if (typeof row.id !== "string" || typeof row.rollout_path !== "string") {
     return null;
   }
 
   const filePath = row.rollout_path;
-  const [content, fileStats] = await Promise.all([
-    readFile(filePath, "utf8").catch(() => null),
-    stat(filePath).catch(() => null),
-  ]);
+  const fileStats = await stat(filePath).catch(() => null);
 
-  if (!content) {
-    return null;
-  }
-
-  const messages = content
-    .split(/\r?\n/)
-    .map((line, index) => parseCodexRolloutLine(line, index + 1))
-    .filter((message): message is TranscriptMessage => message !== null);
-
-  if (messages.length === 0) {
+  if (!fileStats?.isFile()) {
     return null;
   }
 
   const workspacePath = typeof row.cwd === "string" && row.cwd.trim() ? row.cwd.trim() : null;
   const directoryName = workspacePath ? path.basename(workspacePath) : "codex";
   const project = directoryName || "codex";
-  const firstMessageTitle = buildTitle(messages);
   const title =
     readNonEmptyString(row.title) ??
     readNonEmptyString(row.first_user_message) ??
-    firstMessageTitle;
+    null;
   const lastUpdatedAtMs =
     readTimestampMs(row.recency_at_ms) ??
     readTimestampMs(row.updated_at_ms) ??
@@ -112,11 +108,31 @@ async function readCodexTranscript(row: CodexThreadRow): Promise<Transcript | nu
     directoryName,
     workspacePath,
     title,
-    firstMessageTitle,
     lastUpdatedAt: new Date(lastUpdatedAtMs).toISOString(),
     lastUpdatedAtMs,
-    messages,
+    readMessages: () => readCodexMessages(filePath),
   };
+}
+
+async function* readCodexMessages(filePath: string): AsyncGenerator<TranscriptMessage> {
+  const input = createReadStream(filePath, { encoding: "utf8" });
+  const lines = createInterface({ input, crlfDelay: Infinity });
+
+  try {
+    let lineNumber = 0;
+
+    for await (const line of lines) {
+      lineNumber += 1;
+      const message = parseCodexRolloutLine(line, lineNumber);
+
+      if (message) {
+        yield message;
+      }
+    }
+  } finally {
+    lines.close();
+    input.destroy();
+  }
 }
 
 function parseCodexRolloutLine(line: string, lineNumber: number): TranscriptMessage | null {
@@ -179,16 +195,4 @@ function readNonEmptyString(value: unknown) {
 
 function readTimestampMs(value: unknown) {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
-}
-
-function buildTitle(messages: TranscriptMessage[]) {
-  const firstUserMessage =
-    messages.find((message) => message.role === "user")?.text ?? messages[0]?.text ?? "";
-  const title = firstUserMessage.replace(/\s+/g, " ").trim();
-
-  if (!title) {
-    return "Untitled chat";
-  }
-
-  return title.length > 80 ? `${title.slice(0, 77)}...` : title;
 }

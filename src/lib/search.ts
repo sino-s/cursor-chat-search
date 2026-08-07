@@ -1,4 +1,12 @@
-import { readTranscripts, type Transcript, type TranscriptMessage } from "./transcripts";
+import {
+  hasTranscriptMessages,
+  iterateTranscriptReaders,
+  scanTranscriptReader,
+  type Transcript,
+  type TranscriptMessage,
+  type TranscriptReader,
+  type TranscriptScan,
+} from "./transcripts";
 
 export type SearchMatch = {
   role: TranscriptMessage["role"];
@@ -46,65 +54,89 @@ export async function searchTranscripts(
   const normalizedQuery = normalizeSearchText(query);
   const normalizedTarget = normalizeSearchText(options.target ?? "");
   const limit = normalizeLimit(options.limit, DEFAULT_RESULT_LIMIT);
-  const transcripts = await readTranscripts();
-  const filteredTranscripts = normalizedTarget
-    ? transcripts.filter((transcript) => matchesTargetFilter(transcript, normalizedTarget))
-    : transcripts;
+  const selected = new Map<string, SelectedSearchResult>();
+  let searchedTranscripts = 0;
+  let filteredTranscripts = 0;
 
-  if (!normalizedQuery) {
-    return {
-      query: "",
-      target: normalizedTarget,
-      searchedTranscripts: transcripts.length,
-      filteredTranscripts: filteredTranscripts.length,
-      totalMatches: 0,
-      results: [],
-    };
+  for await (const reader of iterateTranscriptReaders()) {
+    const isTargetMatch =
+      !normalizedTarget || matchesTargetFilter(reader, normalizedTarget);
+
+    if (!isTargetMatch) {
+      if (await hasTranscriptMessages(reader)) {
+        searchedTranscripts += 1;
+      }
+
+      continue;
+    }
+
+    const matches: SearchMatch[] = [];
+    let matchCount = 0;
+    const snippetLimit = options.full ? Number.POSITIVE_INFINITY : DEFAULT_SNIPPET_LIMIT;
+    const scan = await scanTranscriptReader(reader, (message) => {
+      if (!normalizedQuery) {
+        return;
+      }
+
+      const indexes = findAllIndexes(message.text, normalizedQuery);
+
+      if (indexes.length === 0) {
+        return;
+      }
+
+      matchCount += indexes.length;
+
+      if (matches.length < snippetLimit) {
+        matches.push({
+          role: message.role,
+          line: message.line,
+          timestamp: message.timestamp,
+          snippet: options.full
+            ? message.text
+            : buildSnippet(message.text, indexes[0], normalizedQuery.length),
+        });
+      }
+    });
+
+    if (!scan) {
+      continue;
+    }
+
+    searchedTranscripts += 1;
+    filteredTranscripts += 1;
+
+    const result =
+      normalizedQuery && matchCount > 0
+        ? createSearchResult(scan, matchCount, matches)
+        : null;
+    const key = `${scan.id}\0${scan.firstMessageTitle}`;
+    const existing = selected.get(key);
+
+    if (!existing || prefersTranscript(scan, existing.scan)) {
+      selected.set(key, { scan, result });
+    }
   }
 
-  const matchedResults = filteredTranscripts
-    .map((transcript) => searchTranscript(transcript, normalizedQuery, options.full))
+  const matchedResults = [...selected.values()]
+    .map((candidate) => candidate.result)
     .filter((result): result is SearchResult => result !== null)
     .sort((a, b) => b.matchCount - a.matchCount || a.title.localeCompare(b.title));
 
   return {
     query: normalizedQuery,
     target: normalizedTarget,
-    searchedTranscripts: transcripts.length,
-    filteredTranscripts: filteredTranscripts.length,
+    searchedTranscripts,
+    filteredTranscripts,
     totalMatches: matchedResults.reduce((total, result) => total + result.matchCount, 0),
     results: matchedResults.slice(0, limit),
   };
 }
 
-function searchTranscript(transcript: Transcript, query: string, full = false) {
-  const matches: SearchMatch[] = [];
-  let matchCount = 0;
-  const snippetLimit = full ? Number.POSITIVE_INFINITY : DEFAULT_SNIPPET_LIMIT;
-
-  for (const message of transcript.messages) {
-    const indexes = findAllIndexes(message.text, query);
-
-    if (indexes.length === 0) {
-      continue;
-    }
-
-    matchCount += indexes.length;
-
-    if (matches.length < snippetLimit) {
-      matches.push({
-        role: message.role,
-        line: message.line,
-        timestamp: message.timestamp,
-        snippet: full ? message.text : buildSnippet(message.text, indexes[0], query.length),
-      });
-    }
-  }
-
-  if (matchCount === 0) {
-    return null;
-  }
-
+function createSearchResult(
+  transcript: TranscriptScan,
+  matchCount: number,
+  matches: SearchMatch[],
+): SearchResult {
   return {
     source: transcript.source,
     id: transcript.id,
@@ -119,13 +151,30 @@ function searchTranscript(transcript: Transcript, query: string, full = false) {
   };
 }
 
-export function matchesTargetFilter(transcript: Transcript, filter: string) {
+type TranscriptTarget = Pick<
+  Transcript | TranscriptReader | TranscriptScan,
+  "source" | "project" | "directoryName" | "workspacePath"
+>;
+
+type SelectedSearchResult = {
+  scan: TranscriptScan;
+  result: SearchResult | null;
+};
+
+export function matchesTargetFilter(transcript: TranscriptTarget, filter: string) {
   return [
     transcript.source,
     transcript.project,
     transcript.directoryName,
     transcript.workspacePath ?? "",
   ].some((value) => value.toLocaleLowerCase().includes(filter));
+}
+
+function prefersTranscript(candidate: TranscriptScan, existing: TranscriptScan) {
+  return (
+    candidate.source === "cli" &&
+    (existing.source === "project" || candidate.lastUpdatedAtMs > existing.lastUpdatedAtMs)
+  );
 }
 
 function findAllIndexes(text: string, query: string) {

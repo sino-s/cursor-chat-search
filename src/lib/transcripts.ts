@@ -1,8 +1,10 @@
-import { readdir, readFile, stat } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
+import { createInterface } from "node:readline";
 
-import { readCodexTranscripts } from "./codex-transcripts";
-import { readCliTranscripts } from "./cli-transcripts";
+import { iterateCliTranscriptReaders } from "./cli-transcripts";
+import { iterateCodexTranscriptReaders } from "./codex-transcripts";
 import { readComposerTitleMap } from "./composer-headers";
 import { getCursorProjectsDir } from "./paths";
 import { readWorkspaceProjectMap, type WorkspaceMetadata } from "./workspaces";
@@ -31,6 +33,25 @@ export type Transcript = {
   messages: TranscriptMessage[];
 };
 
+export type TranscriptReader = {
+  source: TranscriptSource;
+  id: string;
+  filePath: string;
+  project: string;
+  directoryName: string;
+  workspacePath: string | null;
+  title: string | null;
+  lastUpdatedAt: string;
+  lastUpdatedAtMs: number;
+  readMessages: () => AsyncIterable<TranscriptMessage>;
+};
+
+export type TranscriptScan = Omit<Transcript, "messages"> & {
+  messageCount: number;
+  firstLine: number | null;
+  lastLine: number | null;
+};
+
 type RawTranscriptLine = {
   role?: unknown;
   message?: unknown;
@@ -38,21 +59,34 @@ type RawTranscriptLine = {
 
 const SEARCHABLE_ROLES = new Set<TranscriptRole>(["user", "assistant"]);
 
-export async function readTranscripts(projectsDir = getCursorProjectsDir()): Promise<Transcript[]> {
-  const [desktopTranscripts, cliTranscripts, codexTranscripts] = await Promise.all([
-    readDesktopTranscripts(projectsDir),
-    readCliTranscripts(),
-    readCodexTranscripts(),
-  ]);
+export async function* iterateTranscriptReaders(
+  projectsDir = getCursorProjectsDir(),
+): AsyncGenerator<TranscriptReader> {
+  for await (const reader of iterateDesktopTranscriptReaders(projectsDir)) {
+    yield reader;
+  }
 
-  return dedupeTranscripts([...desktopTranscripts, ...cliTranscripts, ...codexTranscripts])
-    .sort(
-      (a, b) =>
-        b.lastUpdatedAtMs - a.lastUpdatedAtMs ||
-        a.source.localeCompare(b.source) ||
-        a.project.localeCompare(b.project) ||
-        a.title.localeCompare(b.title),
-    );
+  for await (const reader of iterateCliTranscriptReaders()) {
+    yield reader;
+  }
+
+  for await (const reader of iterateCodexTranscriptReaders()) {
+    yield reader;
+  }
+}
+
+export async function readTranscripts(projectsDir = getCursorProjectsDir()): Promise<Transcript[]> {
+  const transcripts: Transcript[] = [];
+
+  for await (const reader of iterateTranscriptReaders(projectsDir)) {
+    const transcript = await readTranscriptReader(reader);
+
+    if (transcript) {
+      transcripts.push(transcript);
+    }
+  }
+
+  return sortTranscripts(dedupeTranscripts(transcripts));
 }
 
 export async function readTranscriptById(
@@ -60,32 +94,66 @@ export async function readTranscriptById(
   id: string,
   source?: TranscriptSource,
 ) {
-  const transcripts = await readTranscripts();
+  const matches: Transcript[] = [];
 
-  return (
-    transcripts.find(
-      (transcript) =>
-        transcript.project === project &&
-        transcript.id === id &&
-        (!source || transcript.source === source),
-    ) ??
-    null
-  );
+  for await (const reader of iterateTranscriptReaders()) {
+    if (
+      reader.project !== project ||
+      reader.id !== id ||
+      (source !== undefined && reader.source !== source)
+    ) {
+      continue;
+    }
+
+    const transcript = await readTranscriptReader(reader);
+
+    if (transcript) {
+      matches.push(transcript);
+    }
+  }
+
+  return sortTranscripts(dedupeTranscripts(matches))[0] ?? null;
 }
 
-async function readDesktopTranscripts(projectsDir: string) {
+export async function readTranscriptsById(id: string) {
+  const matches: Transcript[] = [];
+
+  for await (const reader of iterateTranscriptReaders()) {
+    if (reader.id !== id) {
+      continue;
+    }
+
+    const transcript = await readTranscriptReader(reader);
+
+    if (transcript) {
+      matches.push(transcript);
+    }
+  }
+
+  return sortTranscripts(dedupeTranscripts(matches));
+}
+
+async function* iterateDesktopTranscriptReaders(
+  projectsDir: string,
+): AsyncGenerator<TranscriptReader> {
   const files = await findTranscriptFiles(projectsDir);
   const [workspaceByProject, composerTitleById] = await Promise.all([
     readWorkspaceProjectMap(),
     readComposerTitleMap(),
   ]);
-  const transcripts = await Promise.all(
-    files.map((filePath) =>
-      readTranscriptFile(filePath, projectsDir, workspaceByProject, composerTitleById),
-    ),
-  );
 
-  return transcripts.filter((transcript): transcript is Transcript => transcript !== null);
+  for (const filePath of files) {
+    const reader = await createDesktopTranscriptReader(
+      filePath,
+      projectsDir,
+      workspaceByProject,
+      composerTitleById,
+    );
+
+    if (reader) {
+      yield reader;
+    }
+  }
 }
 
 async function findTranscriptFiles(projectsDir: string) {
@@ -126,27 +194,17 @@ async function findTranscriptFiles(projectsDir: string) {
   return files;
 }
 
-async function readTranscriptFile(
+async function createDesktopTranscriptReader(
   filePath: string,
   projectsDir: string,
   workspaceByProject: Map<string, WorkspaceMetadata>,
   composerTitleById: Map<string, string>,
-): Promise<Transcript | null> {
-  let content;
+): Promise<TranscriptReader | null> {
   let fileStats;
 
   try {
-    [content, fileStats] = await Promise.all([readFile(filePath, "utf8"), stat(filePath)]);
+    fileStats = await stat(filePath);
   } catch {
-    return null;
-  }
-
-  const messages = content
-    .split(/\r?\n/)
-    .map((line, index) => parseTranscriptLine(line, index + 1))
-    .filter((message): message is TranscriptMessage => message !== null);
-
-  if (messages.length === 0) {
     return null;
   }
 
@@ -154,7 +212,6 @@ async function readTranscriptFile(
   const [project = "unknown"] = relativePath.split(path.sep);
   const workspace = workspaceByProject.get(project);
   const id = path.basename(filePath, ".jsonl");
-  const firstMessageTitle = buildTitle(messages);
 
   return {
     source: "project",
@@ -163,12 +220,91 @@ async function readTranscriptFile(
     project,
     directoryName: workspace?.directoryName ?? project,
     workspacePath: workspace?.workspacePath ?? null,
-    title: composerTitleById.get(id) ?? firstMessageTitle,
-    firstMessageTitle,
+    title: composerTitleById.get(id) ?? null,
     lastUpdatedAt: fileStats.mtime.toISOString(),
     lastUpdatedAtMs: fileStats.mtimeMs,
-    messages,
+    readMessages: () => readDesktopMessages(filePath),
   };
+}
+
+async function* readDesktopMessages(filePath: string): AsyncGenerator<TranscriptMessage> {
+  const input = createReadStream(filePath, { encoding: "utf8" });
+  const lines = createInterface({ input, crlfDelay: Infinity });
+
+  try {
+    let lineNumber = 0;
+
+    for await (const line of lines) {
+      lineNumber += 1;
+      const message = parseTranscriptLine(line, lineNumber);
+
+      if (message) {
+        yield message;
+      }
+    }
+  } finally {
+    lines.close();
+    input.destroy();
+  }
+}
+
+export async function scanTranscriptReader(
+  reader: TranscriptReader,
+  onMessage?: (message: TranscriptMessage) => void,
+): Promise<TranscriptScan | null> {
+  let firstMessage: TranscriptMessage | null = null;
+  let firstUserMessage: TranscriptMessage | null = null;
+  let messageCount = 0;
+  let firstLine: number | null = null;
+  let lastLine: number | null = null;
+
+  for await (const message of reader.readMessages()) {
+    firstMessage ??= message;
+    firstUserMessage ??= message.role === "user" ? message : null;
+    messageCount += 1;
+    firstLine ??= message.line;
+    lastLine = message.line;
+    onMessage?.(message);
+  }
+
+  if (!firstMessage) {
+    return null;
+  }
+
+  const firstMessageTitle = buildTitleFromText(firstUserMessage?.text ?? firstMessage.text);
+
+  return {
+    source: reader.source,
+    id: reader.id,
+    filePath: reader.filePath,
+    project: reader.project,
+    directoryName: reader.directoryName || reader.title || firstMessageTitle,
+    workspacePath: reader.workspacePath,
+    title: reader.title ?? firstMessageTitle,
+    firstMessageTitle,
+    lastUpdatedAt: reader.lastUpdatedAt,
+    lastUpdatedAtMs: reader.lastUpdatedAtMs,
+    messageCount,
+    firstLine,
+    lastLine,
+  };
+}
+
+export async function hasTranscriptMessages(reader: TranscriptReader) {
+  for await (const _message of reader.readMessages()) {
+    return true;
+  }
+
+  return false;
+}
+
+export async function readTranscriptReader(reader: TranscriptReader): Promise<Transcript | null> {
+  const messages: TranscriptMessage[] = [];
+  const scan = await scanTranscriptReader(reader, (message) => {
+    messages.push(message);
+  });
+
+  return scan ? { ...scan, messages } : null;
 }
 
 function parseTranscriptLine(line: string, lineNumber: number) {
@@ -241,7 +377,12 @@ export function extractText(value: unknown): string {
 export function buildTitle(messages: TranscriptMessage[]) {
   const firstUserMessage =
     messages.find((message) => message.role === "user")?.text ?? messages[0]?.text ?? "";
-  const title = firstUserMessage.replace(/\s+/g, " ").trim();
+
+  return buildTitleFromText(firstUserMessage);
+}
+
+export function buildTitleFromText(text: string) {
+  const title = text.replace(/\s+/g, " ").trim();
 
   if (!title) {
     return "Untitled chat";
@@ -287,4 +428,14 @@ function dedupeTranscripts(transcripts: Transcript[]) {
   }
 
   return [...byId.values()];
+}
+
+function sortTranscripts(transcripts: Transcript[]) {
+  return transcripts.sort(
+    (a, b) =>
+      b.lastUpdatedAtMs - a.lastUpdatedAtMs ||
+      a.source.localeCompare(b.source) ||
+      a.project.localeCompare(b.project) ||
+      a.title.localeCompare(b.title),
+  );
 }

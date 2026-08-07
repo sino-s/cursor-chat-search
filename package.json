@@ -11,6 +11,7 @@
     "build": "next build",
     "cli": "tsc -p tsconfig.cli.json && node dist/cli/search.js",
     "cli:build": "tsc -p tsconfig.cli.json",
+    "test": "tsc -p tsconfig.cli.json && node --test tests/*.test.mjs",
     "start": "next start",
     "lint": "eslint ."
   },
