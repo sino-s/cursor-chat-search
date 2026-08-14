@@ -1,0 +1,4 @@
+interface:
+  display_name: "Cursor Chat Search CLI"
+  short_description: "ローカルの Cursor / Codex チャットを CLI で検索"
+  default_prompt: "$cursor-chat-search-cli を使ってローカルの Cursor / Codex transcript を検索してください。"

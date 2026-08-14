@@ -27,6 +27,46 @@ Cursor と Codex のチャット transcript をローカルで検索するため
 pnpm install
 ```
 
+## Agent skill
+
+このリポジトリには、ローカルの Cursor / Codex transcript を検索する
+`cursor-chat-search-cli` skill を `.agents/skills/cursor-chat-search-cli/` に同梱しています。
+Agent Skills の標準探索場所に配置しているため、このリポジトリを開いたエージェントから利用できます。
+
+GitHub から project scope にインストールする場合:
+
+```bash
+npx skills add sino-s/cursor-chat-search --skill cursor-chat-search-cli --agent codex --copy --yes
+```
+
+Codex の global skill としてインストールする場合は `--global` を追加します:
+
+```bash
+npx skills add sino-s/cursor-chat-search --skill cursor-chat-search-cli --agent codex --global --copy --yes
+```
+
+## 推奨 alias
+
+CLI を短く呼び出すため、利用している shell の設定ファイルに `ccs` alias を追加できます。
+既存の設定を上書きしないように追記し、同じ alias が既にある場合は重複追加しないでください。
+
+zsh の場合:
+
+```bash
+echo "alias ccs='cursor-chat-search'" >> ~/.zshrc
+source ~/.zshrc
+```
+
+bash の場合:
+
+```bash
+echo "alias ccs='cursor-chat-search'" >> ~/.bashrc
+source ~/.bashrc
+```
+
+以降は `cursor-chat-search` の代わりに `ccs` を使えます。skill も `ccs search ...`、
+`ccs sessions ...`、`ccs detail ...` のような alias 経由のコマンドを同じ CLI として扱います。
+
 ## Web アプリ
 
 ローカルの Next.js アプリを起動します。
