@@ -40,6 +40,82 @@ function createFixture() {
   };
 }
 
+function createCodexFixture() {
+  const fixture = createFixture();
+  const codexDir = path.join(fixture.root, "codex");
+  const stateDbPath = path.join(codexDir, "state_5.sqlite");
+  const modernRolloutPath = path.join(codexDir, "modern.jsonl");
+  const legacyRolloutPath = path.join(codexDir, "legacy.jsonl");
+
+  mkdirSync(codexDir, { recursive: true });
+  writeFileSync(
+    modernRolloutPath,
+    [
+      JSON.stringify({ type: "session_meta", payload: {} }),
+      JSON.stringify({
+        timestamp: "2026-08-14T00:00:00.000Z",
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "<environment_context>ignored</environment_context>" }],
+        },
+      }),
+      JSON.stringify({
+        timestamp: "2026-08-14T00:00:01.000Z",
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "Need Codex Alpha" }],
+        },
+      }),
+      JSON.stringify({
+        timestamp: "2026-08-14T00:00:02.000Z",
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: "Codex Alpha response" }],
+        },
+      }),
+    ].join("\n"),
+  );
+  writeFileSync(
+    legacyRolloutPath,
+    [
+      JSON.stringify({
+        timestamp: "2026-08-13T00:00:00.000Z",
+        type: "event_msg",
+        payload: { type: "user_message", message: "Need Legacy Alpha" },
+      }),
+      JSON.stringify({
+        timestamp: "2026-08-13T00:00:01.000Z",
+        type: "event_msg",
+        payload: { type: "agent_message", message: "Legacy response" },
+      }),
+    ].join("\n"),
+  );
+
+  const quoteSql = (value) => `'${value.replaceAll("'", "''")}'`;
+  execFileSync("sqlite3", [
+    stateDbPath,
+    [
+      "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, cwd TEXT NOT NULL, title TEXT NOT NULL, first_user_message TEXT NOT NULL, created_at_ms INTEGER, updated_at_ms INTEGER, recency_at_ms INTEGER);",
+      `INSERT INTO threads VALUES ('modern-id', ${quoteSql(modernRolloutPath)}, '/workspace/codex-project', '', '', 1700000000000, 1780000000000, 1780000000000);`,
+      `INSERT INTO threads VALUES ('legacy-id', ${quoteSql(legacyRolloutPath)}, '/workspace/legacy-project', 'Legacy title', '', 1700000000000, 1770000000000, 1770000000000);`,
+    ].join(" "),
+  ]);
+
+  return {
+    ...fixture,
+    env: {
+      ...fixture.env,
+      CODEX_STATE_DB: stateDbPath,
+    },
+  };
+}
+
 function runCli(args, env) {
   const output = execFileSync(process.execPath, [cliPath, ...args], {
     env: { ...process.env, ...env },
@@ -82,5 +158,34 @@ test("sessions and detail use the streamed reader without changing their JSON sh
   assert.deepEqual(
     detail.messages.map((message) => message.line),
     [1, 2, 5],
+  );
+});
+
+test("Codex readers support legacy and response_item rollout schemas", (t) => {
+  const fixture = createCodexFixture();
+  t.after(() => rmSync(fixture.root, { recursive: true, force: true }));
+
+  const sessions = runCli(["sessions", "--target", "codex", "--json"], fixture.env);
+  assert.equal(sessions.total, 2);
+
+  const modern = sessions.sessions.find((session) => session.id === "modern-id");
+  assert.ok(modern);
+  assert.equal(modern.firstMessageTitle, "Need Codex Alpha");
+  assert.equal(modern.messageCount, 2);
+
+  const legacy = sessions.sessions.find((session) => session.id === "legacy-id");
+  assert.ok(legacy);
+  assert.equal(legacy.title, "Legacy title");
+  assert.equal(legacy.messageCount, 2);
+
+  const search = runCli(["search", "codex alpha", "--target", "codex", "--json"], fixture.env);
+  assert.equal(search.totalMatches, 2);
+  assert.equal(search.results[0].id, "modern-id");
+
+  const detail = runCli(["detail", "codex/codex-project/modern-id", "--json"], fixture.env);
+  assert.equal(detail.transcript.messageCount, 2);
+  assert.deepEqual(
+    detail.messages.map((message) => message.line),
+    [3, 4],
   );
 });

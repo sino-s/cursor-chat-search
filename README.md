@@ -48,12 +48,14 @@ pnpm start
 
 CLI は Web サーバーを起動しなくても使えます。各コマンドは Node.js process を起動し、ローカルの Cursor / Codex ファイルを読み取り、結果を出力して終了します。
 
-`cursor-chat-search` コマンドとして使う場合は、先に CLI をビルドして link します。
+`cursor-chat-search` コマンドとして使う場合は、先に CLI をビルドしてグローバル登録します。
 
 ```bash
-pnpm run cli:build
-pnpm link --global
+./node_modules/.bin/tsc -p tsconfig.cli.json
+pnpm add --global /path/to/cursor-chat-search
 ```
+
+pnpm 11 では `pnpm link --global` が失敗する環境があるため、ローカル checkout を絶対パスで `pnpm add --global` します。
 
 transcript を検索する:
 
@@ -98,7 +100,7 @@ cursor-chat-search detail <source>/<project>/<session-id> 42 --json
 - Codex thread metadata: `~/.codex/state_5.sqlite`
 - Codex rollout JSONL: `~/.codex/sessions/YYYY/MM/DD/rollout-...jsonl`
 
-Project transcript のチャット一覧に表示されるタイトルは、読める場合は `state.vscdb` の composer headers から取得します。DB が存在しない、読めない、または該当する composer header が見つからない場合は、従来どおり transcript 内の先頭ユーザーメッセージから作ったタイトルに fallback します。Cursor CLI 版は `~/.cursor/chats/<workspace-hash>/<chat-id>/meta.json` のタイトルを優先し、本文は同じディレクトリの `store.db` から読み取ります。Codex 版は `~/.codex/state_5.sqlite` の `threads` テーブルからタイトル・workspace・rollout JSONL path を読み、本文は rollout JSONL の `event_msg` にある `user_message` / `agent_message` だけを検索対象にします。Web/CLI の結果では保存元のタイトルを主タイトルとして表示し、先頭ユーザーメッセージ由来のタイトルも `first` / `firstMessageTitle` として残します。
+Project transcript のチャット一覧に表示されるタイトルは、読める場合は `state.vscdb` の composer headers から取得します。DB が存在しない、読めない、または該当する composer header が見つからない場合は、従来どおり transcript 内の先頭ユーザーメッセージから作ったタイトルに fallback します。Cursor CLI 版は `~/.cursor/chats/<workspace-hash>/<chat-id>/meta.json` のタイトルを優先し、本文は同じディレクトリの `store.db` から読み取ります。Codex 版は `~/.codex/state_5.sqlite` の `threads` テーブルからタイトル・workspace・rollout JSONL path を読みます。旧 rollout は `event_msg` の `user_message` / `agent_message`、新 rollout は `response_item` の `message` と `role` / `content[]` を検索対象にします。新形式の注入メタデータは本文から除外します。Web/CLI の結果では保存元のタイトルを主タイトルとして表示し、先頭ユーザーメッセージ由来のタイトルも `first` / `firstMessageTitle` として残します。
 
 環境変数で読み取り先を上書きできます。
 

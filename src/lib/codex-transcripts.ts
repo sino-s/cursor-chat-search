@@ -30,6 +30,14 @@ type CodexEventPayload = {
   message?: unknown;
 };
 
+type CodexResponseItemPayload = {
+  type?: unknown;
+  role?: unknown;
+  content?: unknown;
+};
+
+type CodexRolloutFormat = "legacy" | "response_item";
+
 const execFileAsync = promisify(execFile);
 const SQLITE_OUTPUT_MAX_BUFFER = 50 * 1024 * 1024;
 
@@ -115,6 +123,7 @@ async function createCodexTranscriptReader(
 }
 
 async function* readCodexMessages(filePath: string): AsyncGenerator<TranscriptMessage> {
+  const format = await detectCodexRolloutFormat(filePath);
   const input = createReadStream(filePath, { encoding: "utf8" });
   const lines = createInterface({ input, crlfDelay: Infinity });
 
@@ -123,7 +132,7 @@ async function* readCodexMessages(filePath: string): AsyncGenerator<TranscriptMe
 
     for await (const line of lines) {
       lineNumber += 1;
-      const message = parseCodexRolloutLine(line, lineNumber);
+      const message = parseCodexRolloutLine(line, lineNumber, format);
 
       if (message) {
         yield message;
@@ -135,7 +144,29 @@ async function* readCodexMessages(filePath: string): AsyncGenerator<TranscriptMe
   }
 }
 
-function parseCodexRolloutLine(line: string, lineNumber: number): TranscriptMessage | null {
+async function detectCodexRolloutFormat(filePath: string): Promise<CodexRolloutFormat> {
+  const input = createReadStream(filePath, { encoding: "utf8" });
+  const lines = createInterface({ input, crlfDelay: Infinity });
+
+  try {
+    for await (const line of lines) {
+      if (isLegacyCodexMessage(line)) {
+        return "legacy";
+      }
+    }
+  } finally {
+    lines.close();
+    input.destroy();
+  }
+
+  return "response_item";
+}
+
+function parseCodexRolloutLine(
+  line: string,
+  lineNumber: number,
+  format: CodexRolloutFormat,
+): TranscriptMessage | null {
   if (!line.trim()) {
     return null;
   }
@@ -148,7 +179,22 @@ function parseCodexRolloutLine(line: string, lineNumber: number): TranscriptMess
     return null;
   }
 
-  if (raw.type !== "event_msg" || !raw.payload || typeof raw.payload !== "object") {
+  if (!raw.payload || typeof raw.payload !== "object") {
+    return null;
+  }
+
+  if (format === "legacy") {
+    return parseLegacyCodexMessage(raw, lineNumber);
+  }
+
+  return parseCodexResponseItem(raw, lineNumber);
+}
+
+function parseLegacyCodexMessage(
+  raw: CodexRolloutLine,
+  lineNumber: number,
+): TranscriptMessage | null {
+  if (raw.type !== "event_msg") {
     return null;
   }
 
@@ -173,12 +219,67 @@ function parseCodexRolloutLine(line: string, lineNumber: number): TranscriptMess
   };
 }
 
+function parseCodexResponseItem(
+  raw: CodexRolloutLine,
+  lineNumber: number,
+): TranscriptMessage | null {
+  if (raw.type !== "response_item") {
+    return null;
+  }
+
+  const payload = raw.payload as CodexResponseItemPayload;
+
+  if (payload.type !== "message") {
+    return null;
+  }
+
+  const role = readCodexRole(payload.role);
+  const extractedText = extractCodexContentText(payload.content);
+
+  if (!role || !extractedText) {
+    return null;
+  }
+
+  const text = cleanCodexMessageText(extractedText);
+
+  if (!text) {
+    return null;
+  }
+
+  return {
+    role,
+    text,
+    line: lineNumber,
+    timestamp: typeof raw.timestamp === "string" ? raw.timestamp : null,
+  };
+}
+
+function isLegacyCodexMessage(line: string) {
+  if (!line.trim()) {
+    return false;
+  }
+
+  try {
+    const raw = JSON.parse(line) as CodexRolloutLine;
+    const payload = raw.payload;
+
+    return (
+      raw.type === "event_msg" &&
+      Boolean(payload) &&
+      typeof payload === "object" &&
+      (readCodexRole((payload as CodexEventPayload).type) !== null)
+    );
+  } catch {
+    return false;
+  }
+}
+
 function readCodexRole(type: unknown): TranscriptMessage["role"] | null {
-  if (type === "user_message") {
+  if (type === "user_message" || type === "user") {
     return "user";
   }
 
-  if (type === "agent_message") {
+  if (type === "agent_message" || type === "assistant") {
     return "assistant";
   }
 
@@ -186,7 +287,40 @@ function readCodexRole(type: unknown): TranscriptMessage["role"] | null {
 }
 
 function cleanCodexMessageText(text: string) {
-  return text.trim();
+  return text
+    .replace(/<environment_context>[\s\S]*?<\/environment_context>/g, "")
+    .replace(/<codex_internal_context\b[^>]*>[\s\S]*?<\/codex_internal_context>/g, "")
+    .replace(/<turn_context>[\s\S]*?<\/turn_context>/g, "")
+    .replace(/<world_state>[\s\S]*?<\/world_state>/g, "")
+    .replace(/<turn_aborted>[\s\S]*?<\/turn_aborted>/g, "")
+    .replace(/<user_query>\s*([\s\S]*?)\s*<\/user_query>/g, "$1")
+    .trim();
+}
+
+function extractCodexContentText(value: unknown): string {
+  if (typeof value === "string") {
+    return value;
+  }
+
+  if (Array.isArray(value)) {
+    return value.map(extractCodexContentText).filter(Boolean).join("\n");
+  }
+
+  if (!value || typeof value !== "object") {
+    return "";
+  }
+
+  const record = value as Record<string, unknown>;
+
+  if (typeof record.text === "string") {
+    return record.text;
+  }
+
+  if (Array.isArray(record.content)) {
+    return extractCodexContentText(record.content);
+  }
+
+  return "";
 }
 
 function readNonEmptyString(value: unknown) {
