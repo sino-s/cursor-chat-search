@@ -46,7 +46,7 @@ pnpm start
 
 ## CLI
 
-CLI は Web サーバーを起動しなくても使えます。各コマンドは Node.js process を起動し、ローカルの Cursor / Codex ファイルを読み取り、結果を出力して終了します。
+CLI は Web サーバーを起動しなくても使えます。各コマンドは Node.js process を起動し、ローカルの Cursor / Codex の履歴から結果を出力して終了します。
 
 `cursor-chat-search` コマンドとして使う場合は、先に CLI をビルドしてグローバル登録します。
 
@@ -88,6 +88,12 @@ cursor-chat-search detail <source>/<project>/<session-id> 42 --json
 `source` は `project`、`cli`、`codex` です。従来どおり `detail <project>/<session-id>` も受け付けますが、その場合は `project` として解決します。`detail` はデフォルトで各メッセージを140文字の preview で表示します。`--full` を付けると一覧でも全文を表示し、`--json` では `preview` の代わりに `text` フィールドで返します。`detail <id> <lineNum>` はもともと単一メッセージを全文表示するため、`--full` は不要です。
 
 ビルド後の実行ファイルは `dist/cli/search.js` です。`package.json` には local linking 用の `cursor-chat-search` bin も定義されています。
+
+## 検索キャッシュ
+
+Web UI と CLI の検索・セッション一覧は解析済みの本文とメタデータを SQLite にキャッシュします。初回は全履歴を読み込み、2回目以降はファイルの更新状態とメタデータを確認し、変更された会話だけを再解析します。元の履歴が削除されると検索結果からも除外されます。
+
+キャッシュには会話本文が含まれ、ローカルの `~/.cache/cursor-chat-search/`（`XDG_CACHE_HOME` が設定されている場合はその配下）に保存されます。保存先は `CURSOR_CHAT_SEARCH_CACHE_DIR` で変更できます。キャッシュを削除すると次回検索時に再作成されます。キャッシュ機能には組み込み SQLite が利用できる Node.js 22.13 以降を使用してください。
 
 ## 設定
 

@@ -3,11 +3,12 @@ import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
 
-import { iterateCliTranscriptReaders } from "./cli-transcripts";
-import { iterateCodexTranscriptReaders } from "./codex-transcripts";
+import { iterateCliTranscriptReferences } from "./cli-transcripts";
+import { iterateCodexTranscriptReferences } from "./codex-transcripts";
 import { readComposerTitleMap } from "./composer-headers";
 import { getCursorProjectsDir } from "./paths";
 import { readWorkspaceProjectMap, type WorkspaceMetadata } from "./workspaces";
+import { referenceForReader, type TranscriptReference } from "./transcript-reference";
 
 export type TranscriptSource = "project" | "cli" | "codex";
 export type TranscriptRole = "user" | "assistant";
@@ -62,17 +63,20 @@ const SEARCHABLE_ROLES = new Set<TranscriptRole>(["user", "assistant"]);
 export async function* iterateTranscriptReaders(
   projectsDir = getCursorProjectsDir(),
 ): AsyncGenerator<TranscriptReader> {
-  for await (const reader of iterateDesktopTranscriptReaders(projectsDir)) {
-    yield reader;
+  for await (const reference of iterateTranscriptReferences(projectsDir)) {
+    const reader = await reference.loadReader();
+    if (reader) {
+      yield reader;
+    }
   }
+}
 
-  for await (const reader of iterateCliTranscriptReaders()) {
-    yield reader;
-  }
-
-  for await (const reader of iterateCodexTranscriptReaders()) {
-    yield reader;
-  }
+export async function* iterateTranscriptReferences(
+  projectsDir = getCursorProjectsDir(),
+): AsyncGenerator<TranscriptReference> {
+  yield* iterateDesktopTranscriptReferences(projectsDir);
+  yield* iterateCliTranscriptReferences();
+  yield* iterateCodexTranscriptReferences();
 }
 
 export async function readTranscripts(projectsDir = getCursorProjectsDir()): Promise<Transcript[]> {
@@ -133,9 +137,9 @@ export async function readTranscriptsById(id: string) {
   return sortTranscripts(dedupeTranscripts(matches));
 }
 
-async function* iterateDesktopTranscriptReaders(
+async function* iterateDesktopTranscriptReferences(
   projectsDir: string,
-): AsyncGenerator<TranscriptReader> {
+): AsyncGenerator<TranscriptReference> {
   const files = await findTranscriptFiles(projectsDir);
   const [workspaceByProject, composerTitleById] = await Promise.all([
     readWorkspaceProjectMap(),
@@ -143,15 +147,15 @@ async function* iterateDesktopTranscriptReaders(
   ]);
 
   for (const filePath of files) {
-    const reader = await createDesktopTranscriptReader(
+    const reference = await createDesktopTranscriptReference(
       filePath,
       projectsDir,
       workspaceByProject,
       composerTitleById,
     );
 
-    if (reader) {
-      yield reader;
+    if (reference) {
+      yield reference;
     }
   }
 }
@@ -194,12 +198,12 @@ async function findTranscriptFiles(projectsDir: string) {
   return files;
 }
 
-async function createDesktopTranscriptReader(
+async function createDesktopTranscriptReference(
   filePath: string,
   projectsDir: string,
   workspaceByProject: Map<string, WorkspaceMetadata>,
   composerTitleById: Map<string, string>,
-): Promise<TranscriptReader | null> {
+): Promise<TranscriptReference | null> {
   let fileStats;
 
   try {
@@ -213,7 +217,7 @@ async function createDesktopTranscriptReader(
   const workspace = workspaceByProject.get(project);
   const id = path.basename(filePath, ".jsonl");
 
-  return {
+  return referenceForReader({
     source: "project",
     id,
     filePath,
@@ -224,7 +228,7 @@ async function createDesktopTranscriptReader(
     lastUpdatedAt: fileStats.mtime.toISOString(),
     lastUpdatedAtMs: fileStats.mtimeMs,
     readMessages: () => readDesktopMessages(filePath),
-  };
+  }, fileStats);
 }
 
 async function* readDesktopMessages(filePath: string): AsyncGenerator<TranscriptMessage> {

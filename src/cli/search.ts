@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 
 import { matchesTargetFilter, normalizeSearchText, searchTranscripts } from "../lib/search";
+import { iterateCachedTranscripts } from "../lib/transcript-cache";
 import {
-  iterateTranscriptReaders,
   readTranscriptById,
   readTranscriptsById,
-  scanTranscriptReader,
   type Transcript,
   type TranscriptScan,
   type TranscriptSource,
@@ -120,17 +119,11 @@ async function runSessions(options: CliOptions) {
   const normalizedTarget = normalizeSearchText(options.target);
   const selected = new Map<string, TranscriptScan>();
 
-  for await (const reader of iterateTranscriptReaders()) {
+  for await (const { scan, directoryName } of iterateCachedTranscripts("")) {
     const isTargetMatch =
-      !normalizedTarget || matchesTargetFilter(reader, normalizedTarget);
+      !normalizedTarget || matchesTargetFilter({ ...scan, directoryName }, normalizedTarget);
 
     if (!isTargetMatch) {
-      continue;
-    }
-
-    const scan = await scanTranscriptReader(reader);
-
-    if (!scan) {
       continue;
     }
 

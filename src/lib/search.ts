@@ -1,12 +1,10 @@
-import {
-  hasTranscriptMessages,
-  iterateTranscriptReaders,
-  scanTranscriptReader,
-  type Transcript,
-  type TranscriptMessage,
-  type TranscriptReader,
-  type TranscriptScan,
+import type {
+  Transcript,
+  TranscriptMessage,
+  TranscriptReader,
+  TranscriptScan,
 } from "./transcripts";
+import { iterateCachedTranscripts } from "./transcript-cache";
 
 export type SearchMatch = {
   role: TranscriptMessage["role"];
@@ -58,30 +56,28 @@ export async function searchTranscripts(
   let searchedTranscripts = 0;
   let filteredTranscripts = 0;
 
-  for await (const reader of iterateTranscriptReaders()) {
+  for await (const { scan, directoryName, messages } of iterateCachedTranscripts(normalizedQuery)) {
+    searchedTranscripts += 1;
     const isTargetMatch =
-      !normalizedTarget || matchesTargetFilter(reader, normalizedTarget);
+      !normalizedTarget || matchesTargetFilter({ ...scan, directoryName }, normalizedTarget);
 
     if (!isTargetMatch) {
-      if (await hasTranscriptMessages(reader)) {
-        searchedTranscripts += 1;
-      }
-
       continue;
     }
 
+    filteredTranscripts += 1;
     const matches: SearchMatch[] = [];
     let matchCount = 0;
     const snippetLimit = options.full ? Number.POSITIVE_INFINITY : DEFAULT_SNIPPET_LIMIT;
-    const scan = await scanTranscriptReader(reader, (message) => {
+    for (const message of messages) {
       if (!normalizedQuery) {
-        return;
+        break;
       }
 
       const indexes = findAllIndexes(message.text, normalizedQuery);
 
       if (indexes.length === 0) {
-        return;
+        continue;
       }
 
       matchCount += indexes.length;
@@ -96,14 +92,7 @@ export async function searchTranscripts(
             : buildSnippet(message.text, indexes[0], normalizedQuery.length),
         });
       }
-    });
-
-    if (!scan) {
-      continue;
     }
-
-    searchedTranscripts += 1;
-    filteredTranscripts += 1;
 
     const result =
       normalizedQuery && matchCount > 0

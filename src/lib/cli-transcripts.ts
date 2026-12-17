@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 
 import { getCursorCliChatsDir } from "./paths";
 import type { TranscriptMessage, TranscriptReader, TranscriptRole } from "./transcripts";
+import { readFileRevision, type TranscriptReference } from "./transcript-reference";
 
 type CliChatMeta = {
   title?: unknown;
@@ -30,17 +31,29 @@ type CliMessagesResult = {
 const execFileAsync = promisify(execFile);
 const SQLITE_OUTPUT_MAX_BUFFER = 50 * 1024 * 1024;
 
-export async function* iterateCliTranscriptReaders(
+export async function* iterateCliTranscriptReferences(
   chatsDir = getCursorCliChatsDir(),
-): AsyncGenerator<TranscriptReader> {
+): AsyncGenerator<TranscriptReference> {
   const chatDirs = await findCliChatDirs(chatsDir);
 
   for (const chatDir of chatDirs) {
-    const reader = await readCliTranscriptReader(chatDir, chatsDir);
+    const dbPath = path.join(chatDir, "store.db");
+    const revisions = await Promise.all([
+      readFileRevision(dbPath),
+      readFileRevision(`${dbPath}-wal`),
+      readFileRevision(`${dbPath}-journal`),
+      readFileRevision(path.join(chatDir, "meta.json")),
+    ]);
 
-    if (reader) {
-      yield reader;
+    if (!revisions[0]) {
+      continue;
     }
+
+    yield {
+      key: JSON.stringify(["cli", chatsDir, chatDir]),
+      revision: JSON.stringify(revisions),
+      loadReader: () => readCliTranscriptReader(chatDir, chatsDir),
+    };
   }
 }
 
@@ -134,6 +147,7 @@ async function readCliMessages(dbPath: string): Promise<CliMessagesResult> {
       "sqlite3",
       [
         "-json",
+        "-readonly",
         dbPath,
         [
           "PRAGMA query_only = ON;",

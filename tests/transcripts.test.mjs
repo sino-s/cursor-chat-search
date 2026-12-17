@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 const cliPath = path.resolve("dist/cli/search.js");
@@ -36,6 +37,7 @@ function createFixture() {
       CURSOR_WORKSPACE_STORAGE_DIR: path.join(root, "workspaceStorage"),
       CURSOR_GLOBAL_STATE_DB: path.join(root, "state.vscdb"),
       CODEX_STATE_DB: path.join(root, "state_5.sqlite"),
+      CURSOR_CHAT_SEARCH_CACHE_DIR: path.join(root, "cache"),
     },
   };
 }
@@ -188,4 +190,69 @@ test("Codex readers support legacy and response_item rollout schemas", (t) => {
     detail.messages.map((message) => message.line),
     [3, 4],
   );
+});
+
+test("persistent search cache handles different queries, updates and deleted transcripts", (t) => {
+  const fixture = createCodexFixture();
+  t.after(() => rmSync(fixture.root, { recursive: true, force: true }));
+  const projectPath = path.join(fixture.projectsDir, "example", "agent-transcripts", "session", "session.jsonl");
+  const search = (query, ...options) => runCli(["search", query, ...options, "--json"], fixture.env);
+
+  const first = search("alpha");
+  assert.equal(first.totalMatches, 5);
+  assert.deepEqual(search("ALPHA"), first);
+  assert.equal(readdirSync(fixture.env.CURSOR_CHAT_SEARCH_CACHE_DIR).filter((name) => name.endsWith(".sqlite")).length, 1);
+  assert.equal(search("日本語").totalMatches, 0);
+
+  appendFileSync(projectPath, JSON.stringify({ role: "assistant", message: "日本語 日本語 A\"B\nC" }) + "\n");
+  const updated = search("日本語", "--full");
+  assert.equal(updated.totalMatches, 2);
+  assert.equal(updated.results[0].matches[0].snippet, '日本語 日本語 A"B\nC');
+  assert.deepEqual(search("日本語", "--full"), updated);
+  assert.equal(search('a"b\nc').totalMatches, 1);
+  assert.equal(search("日本語", "--target", "codex").totalMatches, 0);
+
+  const db = new DatabaseSync(fixture.env.CODEX_STATE_DB);
+  db.exec("UPDATE threads SET title = 'New title', cwd = '/workspace/renamed' WHERE id = 'modern-id'");
+  db.close();
+  const renamed = search("codex alpha", "--target", "renamed");
+  assert.equal(renamed.results[0].title, "New title");
+  assert.equal(renamed.totalMatches, 2);
+
+  rmSync(projectPath);
+  assert.equal(search("日本語").totalMatches, 0);
+  assert.equal(search("alpha").searchedTranscripts, 2);
+  writeFileSync(projectPath, JSON.stringify({ role: "user", message: "New Alpha session" }));
+  assert.equal(search("alpha").totalMatches, 4);
+});
+
+test("Cursor CLI cache sees committed WAL writes and meta.json changes", (t) => {
+  const fixture = createFixture();
+  t.after(() => rmSync(fixture.root, { recursive: true, force: true }));
+  const chatDir = path.join(fixture.env.CURSOR_CLI_CHATS_DIR, "workspace", "chat-id");
+  mkdirSync(chatDir, { recursive: true });
+  const metaPath = path.join(chatDir, "meta.json");
+  writeFileSync(metaPath, JSON.stringify({ title: "Original title" }));
+
+  const db = new DatabaseSync(path.join(chatDir, "store.db"));
+  try {
+    db.exec("PRAGMA journal_mode = WAL; CREATE TABLE blobs (id TEXT PRIMARY KEY, data BLOB)");
+    const insert = db.prepare("INSERT INTO blobs VALUES (?, ?)");
+    insert.run("1", JSON.stringify({ role: "user", content: "First CLI message" }));
+    const search = () => runCli(["search", "cli message", "--target", "cli", "--full", "--json"], fixture.env);
+
+    const first = search();
+    assert.equal(first.totalMatches, 1);
+    assert.equal(first.results[0].title, "Original title");
+    assert.deepEqual(search(), first);
+
+    insert.run("2", JSON.stringify({ role: "assistant", content: "Second CLI message" }));
+    const updated = search();
+    assert.equal(updated.totalMatches, 2);
+    assert.equal(updated.results[0].matches.length, 2);
+    writeFileSync(metaPath, JSON.stringify({ title: "Renamed title" }));
+    assert.equal(search().results[0].title, "Renamed title");
+  } finally {
+    db.close();
+  }
 });

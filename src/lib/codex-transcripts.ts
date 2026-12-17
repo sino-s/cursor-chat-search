@@ -6,7 +6,8 @@ import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 
 import { getCodexStateDbPath } from "./paths";
-import type { TranscriptMessage, TranscriptReader } from "./transcripts";
+import type { TranscriptMessage } from "./transcripts";
+import { referenceForReader, type TranscriptReference } from "./transcript-reference";
 
 type CodexThreadRow = {
   id?: unknown;
@@ -41,16 +42,16 @@ type CodexRolloutFormat = "legacy" | "response_item";
 const execFileAsync = promisify(execFile);
 const SQLITE_OUTPUT_MAX_BUFFER = 50 * 1024 * 1024;
 
-export async function* iterateCodexTranscriptReaders(
+export async function* iterateCodexTranscriptReferences(
   stateDbPath = getCodexStateDbPath(),
-): AsyncGenerator<TranscriptReader> {
+): AsyncGenerator<TranscriptReference> {
   const rows = await readCodexThreadRows(stateDbPath);
 
   for (const row of rows) {
-    const reader = await createCodexTranscriptReader(row);
+    const reference = await createCodexTranscriptReference(row);
 
-    if (reader) {
-      yield reader;
+    if (reference) {
+      yield reference;
     }
   }
 }
@@ -61,6 +62,7 @@ async function readCodexThreadRows(stateDbPath: string): Promise<CodexThreadRow[
       "sqlite3",
       [
         "-json",
+        "-readonly",
         stateDbPath,
         [
           "PRAGMA query_only = ON;",
@@ -80,9 +82,9 @@ async function readCodexThreadRows(stateDbPath: string): Promise<CodexThreadRow[
   }
 }
 
-async function createCodexTranscriptReader(
+async function createCodexTranscriptReference(
   row: CodexThreadRow,
-): Promise<TranscriptReader | null> {
+): Promise<TranscriptReference | null> {
   if (typeof row.id !== "string" || typeof row.rollout_path !== "string") {
     return null;
   }
@@ -108,7 +110,7 @@ async function createCodexTranscriptReader(
     fileStats?.mtimeMs ??
     0;
 
-  return {
+  return referenceForReader({
     source: "codex",
     id: row.id,
     filePath,
@@ -119,7 +121,7 @@ async function createCodexTranscriptReader(
     lastUpdatedAt: new Date(lastUpdatedAtMs).toISOString(),
     lastUpdatedAtMs,
     readMessages: () => readCodexMessages(filePath),
-  };
+  }, fileStats);
 }
 
 async function* readCodexMessages(filePath: string): AsyncGenerator<TranscriptMessage> {
