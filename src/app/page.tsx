@@ -11,7 +11,7 @@ type SearchMatch = {
 };
 
 type SearchResult = {
-  source: "project" | "cli" | "codex";
+  source: "project" | "cli" | "codex" | "opencode";
   id: string;
   title: string;
   firstMessageTitle: string;
@@ -103,11 +103,11 @@ export default function Home() {
         <div className="heroCopy">
           <p className="eyebrow">Private archive console</p>
           <h1 id="page-title">
-            Cursor + Codex
+            Cursor + Codex + OpenCode
             <span>Chat Search</span>
           </h1>
           <p className="lead">
-            ローカルに残った Cursor と Codex の会話を、作業記憶のインデックスとして掘り起こします。
+            ローカルに残った Cursor、Codex、OpenCode の会話を、作業記憶のインデックスとして掘り起こします。
             キーワードを入れると transcript を横断して、該当箇所だけを短く並べます。
           </p>
         </div>
@@ -121,11 +121,11 @@ export default function Home() {
           <dl>
             <div>
               <dt>source</dt>
-              <dd>~/.cursor + ~/.codex</dd>
+              <dd>Cursor + Codex + OpenCode</dd>
             </div>
             <div>
               <dt>scope</dt>
-              <dd>project + cli + codex transcripts</dd>
+              <dd>project + cli + codex + opencode</dd>
             </div>
             <div>
               <dt>mode</dt>

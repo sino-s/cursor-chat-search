@@ -490,6 +490,11 @@ h1 span {
   background: #6f4ad8;
 }
 
+.sourceBadge.opencode {
+  color: #fff4d8;
+  background: #286d64;
+}
+
 h2 {
   margin: 0;
   font-size: 1.24rem;

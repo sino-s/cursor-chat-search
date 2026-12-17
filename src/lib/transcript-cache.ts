@@ -9,6 +9,7 @@ import {
   getCursorCliChatsDir,
   getCursorGlobalStateDbPath,
   getCursorProjectsDir,
+  getOpenCodeDbPath,
   getWorkspaceStorageDir,
 } from "./paths";
 import type { TranscriptReference } from "./transcript-reference";
@@ -41,6 +42,7 @@ async function openCache() {
       path.resolve(getWorkspaceStorageDir()),
       path.resolve(getCursorGlobalStateDbPath()),
       path.resolve(getCodexStateDbPath()),
+      path.resolve(getOpenCodeDbPath()),
       Intl.DateTimeFormat().resolvedOptions().locale,
     ])).digest("hex").slice(0, 24);
 

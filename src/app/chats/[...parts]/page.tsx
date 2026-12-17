@@ -54,11 +54,11 @@ function resolveRouteParts(parts: string[]) {
 }
 
 function isTranscriptSource(value: string) {
-  return value === "project" || value === "cli" || value === "codex" || value === "desktop";
+  return value === "project" || value === "cli" || value === "codex" || value === "opencode" || value === "desktop";
 }
 
 function normalizeTranscriptSource(value: string): TranscriptSource {
-  if (value === "cli" || value === "codex") {
+  if (value === "cli" || value === "codex" || value === "opencode") {
     return value;
   }
 

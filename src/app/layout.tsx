@@ -4,7 +4,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Cursor Chat Search",
-  description: "Search local Cursor chat transcripts",
+  description: "Search local Cursor, Codex and OpenCode chat transcripts",
 };
 
 export default function RootLayout({

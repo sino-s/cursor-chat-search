@@ -37,6 +37,7 @@ function createFixture() {
       CURSOR_WORKSPACE_STORAGE_DIR: path.join(root, "workspaceStorage"),
       CURSOR_GLOBAL_STATE_DB: path.join(root, "state.vscdb"),
       CODEX_STATE_DB: path.join(root, "state_5.sqlite"),
+      OPENCODE_DB_PATH: path.join(root, "opencode.db"),
       CURSOR_CHAT_SEARCH_CACHE_DIR: path.join(root, "cache"),
     },
   };
@@ -255,4 +256,79 @@ test("Cursor CLI cache sees committed WAL writes and meta.json changes", (t) => 
   } finally {
     db.close();
   }
+});
+
+test("OpenCode search, sessions and detail support legacy and both v2 message layouts", (t) => {
+  const fixture = createFixture();
+  t.after(() => rmSync(fixture.root, { recursive: true, force: true }));
+
+  const db = new DatabaseSync(fixture.env.OPENCODE_DB_PATH);
+  t.after(() => db.close());
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, title TEXT, time_updated INTEGER);
+    CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+    CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, data TEXT);
+    INSERT INTO session VALUES
+      ('legacy', '/workspace/old-project', 'Legacy title', 1700000000000),
+      ('migrated', '/workspace/old-project', 'Old copy', 1700000000000);
+    INSERT INTO message VALUES
+      ('m1', 'legacy', 1700000000000, '{"role":"user"}'),
+      ('m2', 'legacy', 1700000000001, '{"role":"assistant"}'),
+      ('m3', 'migrated', 1700000000000, '{"role":"user"}');
+    INSERT INTO part VALUES
+      ('p2', 'm1', '{"type":"text","text":"second"}'),
+      ('p1', 'm1', '{"type":"text","text":"OpenCode Alpha"}'),
+      ('p3', 'm2', '{"type":"tool","text":"hidden Alpha"}'),
+      ('p4', 'm2', '{"type":"text","text":"hidden Alpha","synthetic":true}'),
+      ('p5', 'm2', '{"type":"text","text":"Legacy Alpha response"}'),
+      ('p6', 'm3', '{"type":"text","text":"Old Alpha copy"}');
+  `);
+  const search = () => runCli(["search", "Alpha", "--target", "opencode", "--full", "--json"], fixture.env);
+  assert.equal(search().totalMatches, 3);
+
+  db.exec(`
+    CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT, title TEXT, time_updated INTEGER);
+    CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT);
+    INSERT INTO session_v2 VALUES ('migrated', '/workspace/new-project', 'OpenCode title', 1700000000002);
+    INSERT INTO session_message VALUES
+      ('v3', 'migrated', 'assistant', 3, 1700000000002, '{"content":[{"type":"text","text":"Inline Alpha response"},{"type":"reasoning","text":"hidden Alpha"}]}'),
+      ('v1', 'migrated', 'user', 1, 1700000000000, '{"text":"New Alpha prompt"}'),
+      ('v2', 'migrated', 'system', 2, 1700000000001, '{"text":"hidden Alpha"}');
+  `);
+  let result = search();
+  assert.equal(result.totalMatches, 4);
+  assert.equal(result.results.length, 2);
+  const migrated = result.results.find((session) => session.id === "migrated");
+  assert.equal(migrated.source, "opencode");
+  assert.equal(migrated.title, "OpenCode title");
+  assert.equal(migrated.workspacePath, "/workspace/new-project");
+  assert.equal(migrated.firstMessageTitle, "New Alpha prompt");
+  assert.equal(migrated.matches[1].snippet, "Inline Alpha response");
+
+  db.exec(`
+    CREATE TABLE session_part (session_id TEXT, message_id TEXT, ordinal INTEGER, type TEXT, data TEXT);
+    INSERT INTO session_message VALUES
+      ('v4', 'migrated', 'assistant', 4, 1700000000003, '{"content":[]}');
+    INSERT INTO session_part VALUES
+      ('migrated', 'v4', 2, 'text', '{"type":"text","text":"second"}'),
+      ('migrated', 'v4', 0, 'text', '{"type":"text","text":"Split Alpha response"}'),
+      ('migrated', 'v4', 1, 'tool', '{"type":"tool","text":"hidden Alpha"}');
+  `);
+  result = search();
+  assert.equal(result.totalMatches, 5);
+  assert.equal(result.results[0].id, "migrated");
+  const match = result.results[0].matches[2];
+  assert.equal(match.snippet, "Split Alpha response\nsecond");
+  const sessions = runCli(["sessions", "--target", "opencode", "--json"], fixture.env);
+  assert.equal(sessions.total, 2);
+  assert.equal(sessions.sessions[0].messageCount, 3);
+  const detail = runCli(["detail", "opencode/new-project/migrated", String(match.line), "--json"], fixture.env);
+  assert.equal(detail.message.text, match.snippet);
+  assert.equal(detail.message.timestamp, "2023-11-14T22:13:20.003Z");
+
+  db.exec("UPDATE session_part SET data = '{\"type\":\"text\",\"text\":\"Edited response\"}' WHERE ordinal = 0");
+  assert.equal(search().totalMatches, 4);
+  db.exec("DELETE FROM session WHERE id = 'legacy'");
+  assert.equal(search().totalMatches, 2);
 });

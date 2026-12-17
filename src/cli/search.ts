@@ -45,7 +45,8 @@ Examples:
   cursor-chat-search sessions --target cursor-chat-search --json
   cursor-chat-search detail project/cursor-chat-search/abc123 --full
   cursor-chat-search detail cli/workspace-hash/chat-id 42
-  cursor-chat-search detail codex/cursor-chat-search/019f... --full`;
+  cursor-chat-search detail codex/cursor-chat-search/019f... --full
+  cursor-chat-search detail opencode/cursor-chat-search/ses_... --full`;
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
@@ -478,7 +479,7 @@ function isCommand(command: string): command is Command {
 }
 
 function isTranscriptSource(value: string | undefined): value is TranscriptSource {
-  return value === "project" || value === "cli" || value === "codex";
+  return value === "project" || value === "cli" || value === "codex" || value === "opencode";
 }
 
 class CliError extends Error {

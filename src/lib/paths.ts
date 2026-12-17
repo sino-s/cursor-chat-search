@@ -51,3 +51,8 @@ export function getCodexHomeDir() {
 export function getCodexStateDbPath() {
   return process.env.CODEX_STATE_DB ?? path.join(getCodexHomeDir(), "state_5.sqlite");
 }
+
+export function getOpenCodeDbPath() {
+  return process.env.OPENCODE_DB_PATH ??
+    path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), "opencode", "opencode.db");
+}

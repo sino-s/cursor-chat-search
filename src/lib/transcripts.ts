@@ -5,12 +5,13 @@ import { createInterface } from "node:readline";
 
 import { iterateCliTranscriptReferences } from "./cli-transcripts";
 import { iterateCodexTranscriptReferences } from "./codex-transcripts";
+import { iterateOpenCodeTranscriptReferences } from "./opencode-transcripts";
 import { readComposerTitleMap } from "./composer-headers";
 import { getCursorProjectsDir } from "./paths";
 import { readWorkspaceProjectMap, type WorkspaceMetadata } from "./workspaces";
 import { referenceForReader, type TranscriptReference } from "./transcript-reference";
 
-export type TranscriptSource = "project" | "cli" | "codex";
+export type TranscriptSource = "project" | "cli" | "codex" | "opencode";
 export type TranscriptRole = "user" | "assistant";
 
 export type TranscriptMessage = {
@@ -77,6 +78,7 @@ export async function* iterateTranscriptReferences(
   yield* iterateDesktopTranscriptReferences(projectsDir);
   yield* iterateCliTranscriptReferences();
   yield* iterateCodexTranscriptReferences();
+  yield* iterateOpenCodeTranscriptReferences();
 }
 
 export async function readTranscripts(projectsDir = getCursorProjectsDir()): Promise<Transcript[]> {
